@@ -6,6 +6,7 @@ import (
 	"deepseek-desktop/internal/ollama"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -153,42 +154,125 @@ func (i *Installer) DownloadModel(modelName string, progressCallback func(Downlo
 
 // DownloadChatbox 下载 Chatbox
 func (i *Installer) DownloadChatbox(progressCallback func(DownloadProgress)) error {
+	log.Println("[Installer] DownloadChatbox: 开始下载 Chatbox")
+
+	// macOS: 优先使用 Homebrew 安装
+	if runtime.GOOS == "darwin" {
+		log.Println("[Installer] DownloadChatbox: macOS 检测到，尝试使用 Homebrew")
+
+		// 检查是否安装了 brew
+		if _, err := exec.LookPath("brew"); err == nil {
+			log.Println("[Installer] DownloadChatbox: 找到 Homebrew，使用 brew install --cask chatbox")
+
+			progressCallback(DownloadProgress{
+				Component: "chatbox",
+				Progress:  10,
+				Speed:     "使用 Homebrew 安装中...",
+			})
+
+			cmd := exec.Command("brew", "install", "--cask", "chatbox")
+			output, err := cmd.CombinedOutput()
+			log.Printf("[Installer] DownloadChatbox: brew 输出: %s", string(output))
+
+			if err != nil {
+				log.Printf("[Installer] DownloadChatbox: Homebrew 安装失败: %v", err)
+				// 如果 brew 失败，继续尝试手动下载
+			} else {
+				log.Println("[Installer] DownloadChatbox: Homebrew 安装成功")
+				progressCallback(DownloadProgress{
+					Component: "chatbox",
+					Progress:  100,
+					Speed:     "安装完成",
+				})
+				return nil
+			}
+		} else {
+			log.Println("[Installer] DownloadChatbox: 未找到 Homebrew")
+		}
+	}
+
+	// 手动下载方式
 	var downloadURL string
 	var filename string
 
-	// Chatbox 最新版本下载地址
-	version := "0.9.3"
+	// 使用 GitHub releases (Community Edition)
+	version := "0.10.4"
 	if runtime.GOOS == "windows" {
-		downloadURL = fmt.Sprintf("https://github.com/Bin-Huang/chatbox/releases/download/v%s/Chatbox-%s-Setup.exe", version, version)
+		downloadURL = fmt.Sprintf("https://github.com/chatboxai/chatbox/releases/download/v%s/Chatbox-%s-Setup.exe", version, version)
 		filename = "ChatboxSetup.exe"
 	} else if runtime.GOOS == "darwin" {
-		downloadURL = fmt.Sprintf("https://github.com/Bin-Huang/chatbox/releases/download/v%s/Chatbox-%s-mac-arm64.dmg", version, version)
+		// 检测是否是 ARM 架构
+		if runtime.GOARCH == "arm64" {
+			downloadURL = fmt.Sprintf("https://github.com/chatboxai/chatbox/releases/download/v%s/Chatbox-%s-mac-arm64.dmg", version, version)
+		} else {
+			downloadURL = fmt.Sprintf("https://github.com/chatboxai/chatbox/releases/download/v%s/Chatbox-%s-mac-x64.dmg", version, version)
+		}
 		filename = "Chatbox.dmg"
 	} else {
+		log.Printf("[Installer] DownloadChatbox: 不支持的操作系统: %s", runtime.GOOS)
 		return fmt.Errorf("unsupported operating system: %s", runtime.GOOS)
 	}
 
+	log.Printf("[Installer] DownloadChatbox: 下载URL=%s, 文件名=%s", downloadURL, filename)
+
 	tempDir := os.TempDir()
 	destPath := filepath.Join(tempDir, filename)
+	log.Printf("[Installer] DownloadChatbox: 目标路径=%s", destPath)
 
-	return i.downloadFile(downloadURL, destPath, "chatbox", progressCallback)
+	err := i.downloadFile(downloadURL, destPath, "chatbox", progressCallback)
+	if err != nil {
+		log.Printf("[Installer] DownloadChatbox: 下载失败: %v, 请手动从 https://chatboxai.app 下载安装", err)
+		return fmt.Errorf("下载失败: %v。请手动从 https://chatboxai.app 下载安装 Chatbox", err)
+	}
+
+	log.Println("[Installer] DownloadChatbox: 下载完成")
+	return nil
 }
 
 // InstallChatbox 安装 Chatbox
 func (i *Installer) InstallChatbox(statusCallback func(InstallStatus)) error {
+	log.Println("[Installer] InstallChatbox: 开始安装 Chatbox")
+
 	statusCallback(InstallStatus{
 		Step:    "install_chatbox",
 		Status:  "running",
 		Message: "正在安装 Chatbox...",
 	})
 
+	// 如果已经通过 Homebrew 安装，直接返回成功
+	if runtime.GOOS == "darwin" {
+		if _, err := os.Stat("/Applications/Chatbox.app"); err == nil {
+			log.Println("[Installer] InstallChatbox: Chatbox.app 已存在，跳过安装")
+			statusCallback(InstallStatus{
+				Step:    "install_chatbox",
+				Status:  "done",
+				Message: "Chatbox 已安装",
+			})
+			return nil
+		}
+	}
+
 	tempDir := os.TempDir()
 
 	if runtime.GOOS == "windows" {
 		installerPath := filepath.Join(tempDir, "ChatboxSetup.exe")
+		log.Printf("[Installer] InstallChatbox: Windows安装路径=%s", installerPath)
+
+		// 检查安装文件是否存在
+		if _, err := os.Stat(installerPath); os.IsNotExist(err) {
+			log.Printf("[Installer] InstallChatbox: 安装文件不存在: %s", installerPath)
+			statusCallback(InstallStatus{
+				Step:    "install_chatbox",
+				Status:  "error",
+				Message: "安装文件不存在，请先下载",
+			})
+			return fmt.Errorf("installer file not found: %s", installerPath)
+		}
+
 		// 静默安装
 		cmd := exec.Command(installerPath, "/S")
 		if err := cmd.Run(); err != nil {
+			log.Printf("[Installer] InstallChatbox: Windows安装失败: %v", err)
 			statusCallback(InstallStatus{
 				Step:    "install_chatbox",
 				Status:  "error",
@@ -196,11 +280,28 @@ func (i *Installer) InstallChatbox(statusCallback func(InstallStatus)) error {
 			})
 			return err
 		}
+		log.Println("[Installer] InstallChatbox: Windows安装完成")
 	} else if runtime.GOOS == "darwin" {
 		dmgPath := filepath.Join(tempDir, "Chatbox.dmg")
+		log.Printf("[Installer] InstallChatbox: macOS DMG路径=%s", dmgPath)
+
+		// 检查DMG文件是否存在
+		if _, err := os.Stat(dmgPath); os.IsNotExist(err) {
+			log.Printf("[Installer] InstallChatbox: DMG文件不存在: %s", dmgPath)
+			statusCallback(InstallStatus{
+				Step:    "install_chatbox",
+				Status:  "error",
+				Message: "DMG文件不存在，请先下载",
+			})
+			return fmt.Errorf("DMG file not found: %s", dmgPath)
+		}
+
 		// 挂载 DMG
-		mountCmd := exec.Command("hdiutil", "attach", dmgPath)
-		if err := mountCmd.Run(); err != nil {
+		log.Println("[Installer] InstallChatbox: 正在挂载DMG...")
+		mountCmd := exec.Command("hdiutil", "attach", dmgPath, "-nobrowse")
+		mountOutput, err := mountCmd.CombinedOutput()
+		if err != nil {
+			log.Printf("[Installer] InstallChatbox: 挂载失败: %v, 输出: %s", err, string(mountOutput))
 			statusCallback(InstallStatus{
 				Step:    "install_chatbox",
 				Status:  "error",
@@ -208,10 +309,26 @@ func (i *Installer) InstallChatbox(statusCallback func(InstallStatus)) error {
 			})
 			return err
 		}
+		log.Printf("[Installer] InstallChatbox: 挂载成功, 输出: %s", string(mountOutput))
+
+		// 查找挂载的卷
+		volumePath := "/Volumes/Chatbox"
+		// 有些版本可能卷名不同，尝试查找
+		entries, _ := filepath.Glob("/Volumes/Chatbox*")
+		if len(entries) > 0 {
+			volumePath = entries[0]
+		}
+		log.Printf("[Installer] InstallChatbox: 卷路径=%s", volumePath)
 
 		// 复制到 Applications
-		copyCmd := exec.Command("cp", "-R", "/Volumes/Chatbox/Chatbox.app", "/Applications/")
-		if err := copyCmd.Run(); err != nil {
+		appPath := filepath.Join(volumePath, "Chatbox.app")
+		log.Printf("[Installer] InstallChatbox: 正在复制 %s 到 /Applications/", appPath)
+		copyCmd := exec.Command("cp", "-R", appPath, "/Applications/")
+		copyOutput, err := copyCmd.CombinedOutput()
+		if err != nil {
+			log.Printf("[Installer] InstallChatbox: 复制失败: %v, 输出: %s", err, string(copyOutput))
+			// 尝试卸载DMG
+			exec.Command("hdiutil", "detach", volumePath).Run()
 			statusCallback(InstallStatus{
 				Step:    "install_chatbox",
 				Status:  "error",
@@ -219,9 +336,12 @@ func (i *Installer) InstallChatbox(statusCallback func(InstallStatus)) error {
 			})
 			return err
 		}
+		log.Println("[Installer] InstallChatbox: 复制完成")
 
 		// 卸载 DMG
-		exec.Command("hdiutil", "detach", "/Volumes/Chatbox").Run()
+		log.Println("[Installer] InstallChatbox: 正在卸载DMG...")
+		exec.Command("hdiutil", "detach", volumePath).Run()
+		log.Println("[Installer] InstallChatbox: macOS安装完成")
 	}
 
 	statusCallback(InstallStatus{
@@ -230,6 +350,7 @@ func (i *Installer) InstallChatbox(statusCallback func(InstallStatus)) error {
 		Message: "Chatbox 安装完成",
 	})
 
+	log.Println("[Installer] InstallChatbox: 安装流程结束")
 	return nil
 }
 

@@ -229,7 +229,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   openChatbox: async () => {
     const { chatboxInstalled } = get()
     if (!chatboxInstalled) {
-      set({ error: 'Chatbox 未安装，请先安装' })
       return
     }
     try {
@@ -240,25 +239,43 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   installChatbox: async () => {
+    console.log('[appStore] installChatbox: 开始安装流程')
     set({ loading: true, error: null })
     try {
+      // Step 1: 下载
+      console.log('[appStore] installChatbox: Step 1 - 开始下载 Chatbox')
       set({ installStatus: { step: 'download_chatbox', status: 'running', message: '正在下载 Chatbox...' } })
       await api.downloadChatbox()
+      console.log('[appStore] installChatbox: Step 1 - 下载完成')
       
+      // Step 2: 安装
+      console.log('[appStore] installChatbox: Step 2 - 开始安装 Chatbox')
       set({ installStatus: { step: 'install_chatbox', status: 'running', message: '正在安装 Chatbox...' } })
       await api.installChatbox()
+      console.log('[appStore] installChatbox: Step 2 - 安装完成')
       
+      // Step 3: 配置
+      console.log('[appStore] installChatbox: Step 3 - 开始配置 Chatbox')
       set({ installStatus: { step: 'configure_chatbox', status: 'running', message: '正在配置 Chatbox...' } })
       await api.configureChatbox()
+      console.log('[appStore] installChatbox: Step 3 - 配置完成')
       
       set({ installStatus: { step: 'install_chatbox', status: 'done', message: 'Chatbox 安装完成' } })
+      console.log('[appStore] installChatbox: 全部完成，刷新状态')
       
       // 刷新安装状态
       await get().refreshChatboxStatus()
+      console.log('[appStore] installChatbox: 状态刷新完成')
     } catch (error) {
-      set({ error: '安装Chatbox失败', installStatus: { step: 'install_chatbox', status: 'error', message: '安装失败' } })
+      const errorMsg = error instanceof Error ? error.message : String(error)
+      console.error('[appStore] installChatbox: 安装失败:', errorMsg, error)
+      set({ 
+        error: `安装Chatbox失败: ${errorMsg}`, 
+        installStatus: { step: 'install_chatbox', status: 'error', message: `安装失败: ${errorMsg}` } 
+      })
     } finally {
       set({ loading: false })
+      console.log('[appStore] installChatbox: 流程结束')
     }
   },
 
